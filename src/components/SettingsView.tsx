@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   CheckCircle2,
@@ -8,6 +9,7 @@ import {
   Download,
   FileText,
   HardDrive,
+  Loader2,
   Moon,
   RefreshCw,
   Server,
@@ -24,11 +26,12 @@ import {
   type GeminiProfileId,
   type ServerCapabilities,
 } from '../types';
-import { getApiBaseUrl, setApiBaseUrl } from '../utils/api';
+import { getApiBaseUrl, isAuthProxyUrl, setApiBaseUrl, testServerConnection } from '../utils/api';
 import { ConfirmModal } from './ConfirmModal';
 import { PrivacyPolicyModal } from './PrivacyPolicyModal';
 
 interface SettingsViewProps {
+  initialScreen?: 'root' | 'models' | 'engines';
   settings: AppSettings;
   models: GeminiModelOption[];
   capabilities: ServerCapabilities | null;
@@ -84,6 +87,7 @@ function SwitchControl({
 }
 
 export function SettingsView({
+  initialScreen = 'root',
   settings,
   models,
   capabilities,
@@ -97,13 +101,21 @@ export function SettingsView({
   onOpenCacheTab,
   onClearAllCache,
 }: SettingsViewProps) {
-  const [screen, setScreen] = useState<SettingsScreen>('root');
+  const [screen, setScreen] = useState<SettingsScreen>(initialScreen);
   const [policyOpen, setPolicyOpen] = useState(false);
   const [policySection, setPolicySection] = useState<'privacy' | 'terms'>('privacy');
   const [confirmPurge, setConfirmPurge] = useState(false);
   const [purging, setPurging] = useState(false);
   const [serverUrlInput, setServerUrlInput] = useState(() => getApiBaseUrl());
-  const [serverUrlSaved, setServerUrlSaved] = useState(false);
+  const [testingServer, setTestingServer] = useState(false);
+  const [serverTestResult, setServerTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setScreen(initialScreen);
+  }, [initialScreen]);
 
   const activeModel =
     models.find((m) => m.id === settings.selectedModel) ||
@@ -287,31 +299,62 @@ export function SettingsView({
             <span className="text-sm font-semibold text-slate-900 dark:text-white">
               URL du serveur distant (APK)
             </span>
-            {serverUrlSaved && (
-              <span className="text-xs font-medium text-[#05b97c]">Enregistré</span>
-            )}
           </div>
+          <p className="text-xs text-slate-500 dark:text-gray-400 leading-relaxed">
+            L’application mobile nécessite une URL publique (ex. Render, Railway ou VPS) sans redirection Google.
+          </p>
+          {isAuthProxyUrl(serverUrlInput) && (
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-2.5 text-xs text-amber-700 dark:text-amber-300">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+              <span>
+                Cette URL <span className="font-mono">ais-pre / AI Studio</span> demande une connexion Google bloquée sur APK. Remplacez-la par votre URL publique.
+              </span>
+            </div>
+          )}
           <div className="flex flex-col sm:flex-row gap-2.5">
             <input
               type="url"
               value={serverUrlInput}
-              onChange={(e) => setServerUrlInput(e.target.value)}
-              placeholder="https://..."
+              onChange={(e) => {
+                setServerUrlInput(e.target.value);
+                setServerTestResult(null);
+              }}
+              placeholder="https://votre-serveur.onrender.com"
               className="flex-1 h-11 px-3.5 text-xs font-mono bg-slate-50 dark:bg-[#050a14] text-slate-900 dark:text-white border border-slate-200 dark:border-[#1c2a44] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#05b97c]"
             />
             <button
               type="button"
-              onClick={() => {
+              disabled={testingServer}
+              onClick={async () => {
                 setApiBaseUrl(serverUrlInput);
-                setServerUrlSaved(true);
-                onRefreshCapabilities();
-                setTimeout(() => setServerUrlSaved(false), 2000);
+                setTestingServer(true);
+                const result = await testServerConnection(serverUrlInput);
+                setServerTestResult({ ok: result.ok, message: result.message });
+                setTestingServer(false);
+                if (result.ok) onRefreshCapabilities();
               }}
-              className="min-h-[44px] px-4 text-xs font-bold text-[#02130e] bg-[#05b97c] hover:bg-emerald-400 rounded-xl transition-colors whitespace-nowrap"
+              className="min-h-[44px] px-4 inline-flex items-center justify-center gap-2 text-xs font-bold text-[#02130e] bg-[#05b97c] hover:bg-emerald-400 disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap"
             >
-              Appliquer
+              {testingServer && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{testingServer ? 'Test...' : 'Tester & Appliquer'}</span>
             </button>
           </div>
+          {serverTestResult && (
+            <p
+              className={`text-xs font-medium flex items-center gap-2 ${
+                serverTestResult.ok
+                  ? 'text-[#049b68] dark:text-[#05b97c]'
+                  : 'text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              {serverTestResult.ok ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <XCircle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{serverTestResult.message}</span>
+            </p>
+          )}
         </section>
       </div>
     );

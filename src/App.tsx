@@ -16,7 +16,17 @@ import {
   type ServerCapabilities,
   type WorkspaceTab,
 } from './types';
-import { getLocalSessionId, getSessionHeaders, resilientFetch, resolveApiUrl } from './utils/api';
+import {
+  getApiBaseUrl,
+  getLocalSessionId,
+  getSessionHeaders,
+  isAuthProxyUrl,
+  isNativeApkRuntime,
+  parseApiJson,
+  resilientFetch,
+  resolveApiUrl,
+  ServerConfigError,
+} from './utils/api';
 import { saveBlobToDevice } from './utils/deviceSave';
 import {
   clearAllCachedMedia,
@@ -163,6 +173,9 @@ export default function App() {
   const [extracting, setExtracting] = useState(false);
   const [submittingBg, setSubmittingBg] = useState(false);
   const [noticeText, setNoticeText] = useState<string | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [serverAuthBlocked, setServerAuthBlocked] = useState(false);
+  const [settingsInitialScreen, setSettingsInitialScreen] = useState<'root' | 'models' | 'engines'>('root');
   const [cacheNotice, setCacheNotice] = useState<string | null>(null);
 
   const [jobs, setJobs] = useState<DownloadJob[]>(() => loadLocalJobs());
@@ -225,14 +238,29 @@ export default function App() {
   const fetchCapabilities = useCallback(async () => {
     setLoadingCaps(true);
     try {
-      const res = await resilientFetch('/api/capabilities', {}, 2, 15000);
-      if (res.ok) {
-        const data = (await res.json()) as ServerCapabilities;
-        setCapabilities(data);
-        if (data.geminiAi?.models?.length) setModels(data.geminiAi.models);
+      const res = await resilientFetch('/api/capabilities', {}, 1, 12000);
+      const data = await parseApiJson<ServerCapabilities>(res);
+      setCapabilities(data);
+      if (data.geminiAi?.models?.length) setModels(data.geminiAi.models);
+      setServerAuthBlocked(false);
+      setErrorText((prev) =>
+        prev && prev.includes('AI Studio') ? null : prev
+      );
+    } catch (err) {
+      if (err instanceof ServerConfigError && err.code === 'auth_proxy') {
+        setServerAuthBlocked(true);
+        setErrorText(err.message);
+      } else if (isNativeApkRuntime() && !getApiBaseUrl()) {
+        setServerAuthBlocked(true);
+        setErrorText(
+          'Aucune URL serveur configurée pour l’APK. Ouvrez Réglages → Moteurs du serveur pour renseigner votre URL publique.'
+        );
+      } else if (isNativeApkRuntime() && isAuthProxyUrl(getApiBaseUrl())) {
+        setServerAuthBlocked(true);
+        setErrorText(
+          'L’URL configurée (ais-pre / AI Studio) bloque les requêtes de l’APK. Déployez le serveur publiquement et saisissez son URL dans Réglages.'
+        );
       }
-    } catch {
-      // silent retry
     } finally {
       setLoadingCaps(false);
     }
@@ -501,40 +529,31 @@ export default function App() {
     });
   };
 
-  const handleExtract = async (url: string) => {
-    setNoticeText(null);
-    setExtracting(true);
-    try {
-      const res = await resilientFetch(
-        '/api/extract',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            url,
-            selectedModel: settings.selectedModel,
-            parallelAiDebate: settings.parallelAiDebate,
-          }),
-        },
-        2,
-        60000
-      );
-      if (res.ok) {
-        const data = (await res.json()) as ExtractionResult;
-        setExtraction(data);
-      } else {
-        await handleSubmitBackground(url);
-      }
-    } catch {
-      await handleSubmitBackground(url);
-    } finally {
-      setExtracting(false);
+  const formatClientError = (err: unknown): { msg: string; isAuth: boolean } => {
+    if (err instanceof ServerConfigError) {
+      return { msg: err.message, isAuth: err.code === 'auth_proxy' };
     }
+    const base = getApiBaseUrl();
+    if (isNativeApkRuntime() && isAuthProxyUrl(base)) {
+      return {
+        msg: 'Serveur bloqué par authentification AI Studio. Déployez le serveur publiquement (Render/Railway) puis saisissez son URL dans Réglages → Moteurs du serveur.',
+        isAuth: true,
+      };
+    }
+    const raw = err instanceof Error ? err.message : '';
+    if (!raw || raw === 'Failed to fetch' || raw.includes('NetworkError') || raw.includes('Load failed')) {
+      return {
+        msg: 'Impossible de joindre le serveur de téléchargement. Vérifiez votre connexion ou l’URL du serveur dans Réglages.',
+        isAuth: isNativeApkRuntime(),
+      };
+    }
+    return { msg: raw, isAuth: false };
   };
 
   const handleSubmitBackground = async (url: string) => {
     setSubmittingBg(true);
     setNoticeText(null);
+    setErrorText(null);
     try {
       const res = await resilientFetch(
         '/api/jobs/submit',
@@ -551,25 +570,70 @@ export default function App() {
             preferredQuality: settings.preferredQuality,
           }),
         },
-        3,
+        2,
         15000
       );
-      if (res.ok) {
-        const data = await res.json();
-        const createdJob = data.job as DownloadJob;
-        sessionActiveJobIdsRef.current.add(createdJob.id);
-        setSessionJobIds((prev) => (prev.includes(createdJob.id) ? prev : [createdJob.id, ...prev]));
-        setJobs((prev) => dedupeJobs([createdJob, ...prev]));
-        subscribeToJob(createdJob.id);
-        setNoticeText(null);
-      }
+      const data = await parseApiJson<{ job: DownloadJob }>(res);
+      const createdJob = data.job;
+      sessionActiveJobIdsRef.current.add(createdJob.id);
+      setSessionJobIds((prev) => (prev.includes(createdJob.id) ? prev : [createdJob.id, ...prev]));
+      setJobs((prev) => dedupeJobs([createdJob, ...prev]));
+      subscribeToJob(createdJob.id);
+      setServerAuthBlocked(false);
+    } catch (err) {
+      const { msg, isAuth } = formatClientError(err);
+      if (isAuth) setServerAuthBlocked(true);
+      setErrorText(msg);
     } finally {
       setSubmittingBg(false);
     }
   };
 
+  const handleExtract = async (url: string) => {
+    setNoticeText(null);
+    setErrorText(null);
+    setExtracting(true);
+    try {
+      const res = await resilientFetch(
+        '/api/extract',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url,
+            selectedModel: settings.selectedModel,
+            parallelAiDebate: settings.parallelAiDebate,
+          }),
+        },
+        1,
+        60000
+      );
+      const data = await parseApiJson<ExtractionResult>(res);
+      setExtraction(data);
+      setServerAuthBlocked(false);
+    } catch (err) {
+      if (err instanceof ServerConfigError && err.code === 'auth_proxy') {
+        setServerAuthBlocked(true);
+        setErrorText(err.message);
+      } else if (err instanceof ServerConfigError && err.code === 'http_error') {
+        await handleSubmitBackground(url);
+      } else {
+        const { msg, isAuth } = formatClientError(err);
+        if (isAuth) {
+          setServerAuthBlocked(true);
+          setErrorText(msg);
+        } else {
+          await handleSubmitBackground(url);
+        }
+      }
+    } finally {
+      setExtracting(false);
+    }
+  };
+
   const handleStartDownload = async (format: ExtractedFormat) => {
     if (!extraction) return;
+    setErrorText(null);
     try {
       const res = await resilientFetch('/api/download', {
         method: 'POST',
@@ -591,16 +655,16 @@ export default function App() {
           headers: format.headers,
         }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        const createdJob = data.job as DownloadJob;
-        sessionActiveJobIdsRef.current.add(createdJob.id);
-        setSessionJobIds((prev) => (prev.includes(createdJob.id) ? prev : [createdJob.id, ...prev]));
-        setJobs((prev) => dedupeJobs([createdJob, ...prev]));
-        subscribeToJob(createdJob.id);
-      }
-    } catch {
-      // handled by resilientFetch
+      const data = await parseApiJson<{ job: DownloadJob }>(res);
+      const createdJob = data.job;
+      sessionActiveJobIdsRef.current.add(createdJob.id);
+      setSessionJobIds((prev) => (prev.includes(createdJob.id) ? prev : [createdJob.id, ...prev]));
+      setJobs((prev) => dedupeJobs([createdJob, ...prev]));
+      subscribeToJob(createdJob.id);
+    } catch (err) {
+      const { msg, isAuth } = formatClientError(err);
+      if (isAuth) setServerAuthBlocked(true);
+      setErrorText(msg);
     }
   };
 
@@ -652,11 +716,16 @@ export default function App() {
     }, 40);
   };
 
+  const handleSelectTab = (tab: WorkspaceTab) => {
+    setSettingsInitialScreen('root');
+    setActiveTab(tab);
+  };
+
   return (
     <div className="min-h-screen flex bg-slate-50 dark:bg-[#050a14] text-slate-900 dark:text-gray-100 pb-20 md:pb-0">
       <Sidebar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         activeJobsCount={activeJobsCount}
         cachedFilesCount={cachedItems.length}
         darkMode={darkMode}
@@ -666,7 +735,7 @@ export default function App() {
       <div className="flex-1 flex flex-col min-w-0">
         <TopBar
           activeTab={activeTab}
-          onSelectTab={setActiveTab}
+          onSelectTab={handleSelectTab}
           onFocusExtractor={focusExtractor}
         />
 
@@ -691,6 +760,8 @@ export default function App() {
               extracting={extracting}
               submittingBg={submittingBg}
               noticeText={noticeText}
+              errorText={errorText}
+              showServerSettingsShortcut={serverAuthBlocked || isNativeApkRuntime()}
               settings={settings}
               liveJobs={jobs
                 .filter(
@@ -710,6 +781,11 @@ export default function App() {
               onSubmitBackground={handleSubmitBackground}
               onStartDownload={handleStartDownload}
               onOpenCacheTab={() => setActiveTab('cache')}
+              onDismissError={() => setErrorText(null)}
+              onOpenServerSettings={() => {
+                setSettingsInitialScreen('engines');
+                setActiveTab('settings');
+              }}
             />
           )}
 
@@ -741,6 +817,7 @@ export default function App() {
 
           {activeTab === 'settings' && (
             <SettingsView
+              initialScreen={settingsInitialScreen}
               settings={settings}
               models={models}
               capabilities={capabilities}
@@ -760,7 +837,7 @@ export default function App() {
 
       <MobileBottomNav
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         activeJobsCount={activeJobsCount}
         cachedFilesCount={cachedItems.length}
       />

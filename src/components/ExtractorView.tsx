@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent, type RefObject } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ClipboardPaste,
@@ -10,6 +11,7 @@ import {
   Loader2,
   Music,
   Play,
+  Server,
   X,
   Zap,
 } from 'lucide-react';
@@ -33,6 +35,8 @@ interface ExtractorViewProps {
   extracting: boolean;
   submittingBg: boolean;
   noticeText: string | null;
+  errorText: string | null;
+  showServerSettingsShortcut?: boolean;
   settings: AppSettings;
   liveJobs: DownloadJob[];
   cachedIds: Set<string>;
@@ -43,6 +47,8 @@ interface ExtractorViewProps {
   onSubmitBackground: (url: string) => Promise<void>;
   onStartDownload: (format: ExtractedFormat) => Promise<void>;
   onOpenCacheTab: () => void;
+  onDismissError: () => void;
+  onOpenServerSettings: () => void;
 }
 
 type FormatFilter = 'all' | 'video' | 'audio' | 'manifest';
@@ -53,6 +59,8 @@ export function ExtractorView({
   extracting,
   submittingBg,
   noticeText,
+  errorText,
+  showServerSettingsShortcut,
   settings,
   liveJobs,
   cachedIds,
@@ -63,6 +71,8 @@ export function ExtractorView({
   onSubmitBackground,
   onStartDownload,
   onOpenCacheTab,
+  onDismissError,
+  onOpenServerSettings,
 }: ExtractorViewProps) {
   const [urlValue, setUrlValue] = useState('');
   const [filter, setFilter] = useState<FormatFilter>('all');
@@ -237,6 +247,35 @@ export function ExtractorView({
         <div className="p-4 bg-[#05b97c]/10 border border-[#05b97c]/30 rounded-2xl flex items-center gap-3 text-sm text-[#049b68] dark:text-emerald-300">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{noticeText}</span>
+        </div>
+      )}
+
+      {errorText && (
+        <div className="p-4 bg-amber-500/10 border border-amber-500/35 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-amber-700 dark:text-amber-300">
+          <div className="flex items-start gap-3 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+            <span className="leading-relaxed">{errorText}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+            {showServerSettingsShortcut && (
+              <button
+                type="button"
+                onClick={onOpenServerSettings}
+                className="min-h-[36px] px-3 inline-flex items-center gap-1.5 text-xs font-bold text-[#02130e] bg-[#05b97c] hover:bg-emerald-400 rounded-xl transition-colors whitespace-nowrap"
+              >
+                <Server className="w-3.5 h-3.5" />
+                <span>Configurer le serveur</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onDismissError}
+              aria-label="Fermer l'alerte"
+              className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl hover:bg-amber-500/15 transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
 

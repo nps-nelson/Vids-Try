@@ -100,6 +100,106 @@ export function getSessionHeaders(): Record<string, string> {
   };
 }
 
+export function isNativeApkRuntime(): boolean {
+  return isNativeWebViewOrigin();
+}
+
+export function isAuthProxyUrl(url: string): boolean {
+  const lower = (url || '').toLowerCase();
+  return (
+    lower.includes('ais-pre-') ||
+    lower.includes('ais-dev-') ||
+    lower.includes('__cookie_check') ||
+    lower.includes('accounts.google.com')
+  );
+}
+
+export class ServerConfigError extends Error {
+  code: 'auth_proxy' | 'unreachable' | 'http_error';
+
+  constructor(message: string, code: 'auth_proxy' | 'unreachable' | 'http_error') {
+    super(message);
+    this.name = 'ServerConfigError';
+    this.code = code;
+  }
+}
+
+export async function parseApiJson<T>(res: Response): Promise<T> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const redirectedToAuth =
+    res.url.includes('__cookie_check') ||
+    res.url.includes('accounts.google.com') ||
+    contentType.includes('text/html');
+
+  if (redirectedToAuth) {
+    throw new ServerConfigError(
+      'Serveur bloqué par authentification AI Studio. Déployez le serveur publiquement (Render/Railway) puis entrez son URL dans Réglages → Moteurs du serveur.',
+      'auth_proxy'
+    );
+  }
+
+  let data: unknown = null;
+  try {
+    data = await res.json();
+  } catch {
+    if (!res.ok) {
+      throw new ServerConfigError(`Erreur serveur (HTTP ${res.status}).`, 'http_error');
+    }
+    throw new ServerConfigError('Réponse serveur invalide.', 'http_error');
+  }
+
+  if (!res.ok) {
+    const msg =
+      typeof data === 'object' &&
+      data !== null &&
+      'error' in data &&
+      typeof (data as { error?: unknown }).error === 'string'
+        ? (data as { error: string }).error
+        : `Erreur serveur (HTTP ${res.status}).`;
+    throw new ServerConfigError(msg, 'http_error');
+  }
+
+  return data as T;
+}
+
+export async function testServerConnection(baseUrl?: string): Promise<{
+  ok: boolean;
+  code?: 'auth_proxy' | 'unreachable' | 'http_error';
+  message: string;
+}> {
+  const cleanBase = (baseUrl !== undefined ? baseUrl : getApiBaseUrl()).trim().replace(/\/+$/, '');
+  const target = cleanBase ? `${cleanBase}/api/capabilities` : '/api/capabilities';
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(target, {
+      credentials: 'same-origin',
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    await parseApiJson(res);
+    return { ok: true, message: 'Serveur connecté et opérationnel.' };
+  } catch (err) {
+    clearTimeout(timer);
+    if (err instanceof ServerConfigError) {
+      return { ok: false, code: err.code, message: err.message };
+    }
+    if (isAuthProxyUrl(cleanBase)) {
+      return {
+        ok: false,
+        code: 'auth_proxy',
+        message: 'Cette URL AI Studio est privée et bloquée depuis un APK. Utilisez une URL publique.',
+      };
+    }
+    return {
+      ok: false,
+      code: 'unreachable',
+      message: 'Serveur inaccessible. Vérifiez l’URL publique et la connexion internet.',
+    };
+  }
+}
+
 export async function resilientFetch(
   input: RequestInfo | URL,
   init: RequestInit = {},
@@ -133,5 +233,5 @@ export async function resilientFetch(
   }
   throw lastError instanceof Error
     ? lastError
-    : new Error('Connexion temporairement interrompue. Nouvelle tentative automatique en cours.');
+    : new Error('Serveur inaccessible. Vérifiez votre connexion ou l’URL du serveur.');
 }
