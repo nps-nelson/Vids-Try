@@ -1,0 +1,6 @@
+{
+  "name": "Vid Try",
+  "description": "Vid Try — Téléchargeur vidéo universel sans compte ni connexion. Transmission temporaire côté serveur et sauvegarde locale en cache sur votre appareil avec expiration automatique à 30 jours.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

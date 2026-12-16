@@ -1,0 +1,88 @@
+name: Build Vid Try Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: "URL publique du serveur Vid Try (optionnel)"
+        required: false
+        default: "https://ais-pre-gpasnto4wz3ri6w563nqwx-781851630725.europe-west1.run.app"
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build web assets
+        env:
+          VITE_API_BASE_URL: ${{ github.event.inputs.server_url || vars.VIDTRY_SERVER_URL || secrets.VIDTRY_SERVER_URL || 'https://ais-pre-gpasnto4wz3ri6w563nqwx-781851630725.europe-west1.run.app' }}
+        run: npm run build
+
+      - name: Install Capacitor Android tooling
+        run: npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+
+      - name: Generate Android project and sync assets
+        run: |
+          rm -rf android
+          npx cap add android
+          mkdir -p android/app/src/main/java/app/vidtry/downloader
+          cp scripts/android/MainActivity.java android/app/src/main/java/app/vidtry/downloader/MainActivity.java
+          node -e '
+            const fs = require("fs");
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(manifestPath, "utf8");
+            if (!xml.includes("usesCleartextTraffic")) {
+              xml = xml.replace("<application", "<application android:usesCleartextTraffic=\"true\" android:requestLegacyExternalStorage=\"true\"");
+            }
+            const perms = [
+              "<uses-permission android:name=\"android.permission.INTERNET\" />",
+              "<uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\" />",
+              "<uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\" android:maxSdkVersion=\"28\" />"
+            ];
+            for (const p of perms) {
+              const nameMatch = p.match(/name=\"([^\"]+)\"/)[1];
+              if (!xml.includes(nameMatch)) {
+                xml = xml.replace("<manifest", "<manifest").replace("<application", p + "\n    <application");
+              }
+            }
+            fs.writeFileSync(manifestPath, xml);
+          '
+          npx cap sync android
+
+      - name: Compile Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Prepare APK output
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk VidTry.apk
+
+      - name: Upload VidTry APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VidTry-APK
+          path: VidTry.apk
+          retention-days: 30
