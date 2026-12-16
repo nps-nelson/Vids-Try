@@ -195,6 +195,10 @@ async function createServer() {
     res.send(renderPublicLegalHtml('terms'));
   });
 
+  app.get(['/health', '/api/health'], (_req, res) => {
+    res.status(200).json({ status: 'ok', time: new Date().toISOString() });
+  });
+
   // 1. Server capabilities & Gemini models
   app.get('/api/capabilities', async (_req, res) => {
     try {
@@ -627,9 +631,16 @@ async function createServer() {
   }
 
   const port = Number.parseInt(process.env.PORT || '3000', 10);
-  app.listen(port, '0.0.0.0', () => {
+  const server = app.listen(port, '0.0.0.0', () => {
     console.log(`Vid Try serveur relais éphémère prêt sur http://0.0.0.0:${port}`);
   });
+
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 void createServer();
