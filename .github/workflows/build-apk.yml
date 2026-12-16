@@ -29,8 +29,29 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Prepare Android SDK
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_DIR"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+
+          SDKMANAGER=$(find "$SDK_DIR" -maxdepth 4 -type f -name "sdkmanager" 2>/dev/null | head -n 1 || true)
+          if [ -z "$SDKMANAGER" ]; then
+            mkdir -p "$SDK_DIR/cmdline-tools"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline-tools.zip
+            rm -rf /tmp/cmdline-extract
+            unzip -q -o /tmp/cmdline-tools.zip -d /tmp/cmdline-extract
+            rm -rf "$SDK_DIR/cmdline-tools/latest"
+            mv /tmp/cmdline-extract/cmdline-tools "$SDK_DIR/cmdline-tools/latest"
+            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+            chmod +x "$SDKMANAGER"
+          fi
+          echo "VIDTRY_SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps
@@ -45,37 +66,31 @@ jobs:
 
       - name: Generate Android project and sync assets
         run: |
+          if [ ! -f capacitor.config.json ]; then
+            node -e 'require("fs").writeFileSync("capacitor.config.json", JSON.stringify({ appId: "app.vidtry.downloader", appName: "Vid Try", webDir: "dist", server: { androidScheme: "https", cleartext: true }, android: { allowMixedContent: true } }, null, 2))'
+          fi
+
           rm -rf android
           npx cap add android
+
           mkdir -p android/app/src/main/java/app/vidtry/downloader
-          cp scripts/android/MainActivity.java android/app/src/main/java/app/vidtry/downloader/MainActivity.java
-          node -e '
-            const fs = require("fs");
-            const manifestPath = "android/app/src/main/AndroidManifest.xml";
-            let xml = fs.readFileSync(manifestPath, "utf8");
-            if (!xml.includes("usesCleartextTraffic")) {
-              xml = xml.replace("<application", "<application android:usesCleartextTraffic=\"true\" android:requestLegacyExternalStorage=\"true\"");
-            }
-            const perms = [
-              "<uses-permission android:name=\"android.permission.INTERNET\" />",
-              "<uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\" />",
-              "<uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\" android:maxSdkVersion=\"28\" />"
-            ];
-            for (const p of perms) {
-              const nameMatch = p.match(/name=\"([^\"]+)\"/)[1];
-              if (!xml.includes(nameMatch)) {
-                xml = xml.replace("<manifest", "<manifest").replace("<application", p + "\n    <application");
-              }
-            }
-            fs.writeFileSync(manifestPath, xml);
-          '
+          echo "cGFja2FnZSBhcHAudmlkdHJ5LmRvd25sb2FkZXI7CgppbXBvcnQgYW5kcm9pZC5jb250ZW50LkNvbnRlbnRWYWx1ZXM7CmltcG9ydCBhbmRyb2lkLm1lZGlhLk1lZGlhU2Nhbm5lckNvbm5lY3Rpb247CmltcG9ydCBhbmRyb2lkLm5ldC5Vcmk7CmltcG9ydCBhbmRyb2lkLm9zLkJ1aWxkOwppbXBvcnQgYW5kcm9pZC5vcy5CdW5kbGU7CmltcG9ydCBhbmRyb2lkLm9zLkVudmlyb25tZW50OwppbXBvcnQgYW5kcm9pZC5wcm92aWRlci5NZWRpYVN0b3JlOwppbXBvcnQgYW5kcm9pZC51dGlsLkJhc2U2NDsKaW1wb3J0IGFuZHJvaWQud2Via2l0LkphdmFzY3JpcHRJbnRlcmZhY2U7CmltcG9ydCBhbmRyb2lkLndlYmtpdC5XZWJWaWV3OwppbXBvcnQgY29tLmdldGNhcGFjaXRvci5CcmlkZ2VBY3Rpdml0eTsKaW1wb3J0IGphdmEuaW8uRmlsZTsKaW1wb3J0IGphdmEuaW8uRmlsZU91dHB1dFN0cmVhbTsKaW1wb3J0IGphdmEuaW8uT3V0cHV0U3RyZWFtOwoKcHVibGljIGNsYXNzIE1haW5BY3Rpdml0eSBleHRlbmRzIEJyaWRnZUFjdGl2aXR5IHsKICBAT3ZlcnJpZGUKICBwcm90ZWN0ZWQgdm9pZCBvbkNyZWF0ZShCdW5kbGUgc2F2ZWRJbnN0YW5jZVN0YXRlKSB7CiAgICBzdXBlci5vbkNyZWF0ZShzYXZlZEluc3RhbmNlU3RhdGUpOwogICAgV2ViVmlldyB3ZWJWaWV3ID0gZ2V0QnJpZGdlKCkgIT0gbnVsbCA/IGdldEJyaWRnZSgpLmdldFdlYlZpZXcoKSA6IG51bGw7CiAgICBpZiAod2ViVmlldyAhPSBudWxsKSB7CiAgICAgIHdlYlZpZXcuYWRkSmF2YXNjcmlwdEludGVyZmFjZShuZXcgVmlkVHJ5RG93bmxvYWRCcmlkZ2UoKSwgIlZpZFRyeUFuZHJvaWQiKTsKICAgIH0KICB9CgogIHByaXZhdGUgY2xhc3MgVmlkVHJ5RG93bmxvYWRCcmlkZ2UgewogICAgcHJpdmF0ZSBPdXRwdXRTdHJlYW0gY3VycmVudFN0cmVhbTsKICAgIHByaXZhdGUgRmlsZSBsZWdhY3lUYXJnZXRGaWxlOwogICAgcHJpdmF0ZSBVcmkgbWVkaWFTdG9yZVVyaTsKICAgIHByaXZhdGUgU3RyaW5nIGN1cnJlbnRNaW1lID0gInZpZGVvL21wNCI7CgogICAgQEphdmFzY3JpcHRJbnRlcmZhY2UKICAgIHB1YmxpYyBzeW5jaHJvbml6ZWQgYm9vbGVhbiBzdGFydFNhdmUoU3RyaW5nIGZpbGVuYW1lLCBTdHJpbmcgbWltZVR5cGUpIHsKICAgICAgY2xvc2VRdWlldGx5KCk7CiAgICAgIHRyeSB7CiAgICAgICAgU3RyaW5nIHNhZmVOYW1lID0gKGZpbGVuYW1lID09IG51bGwgfHwgZmlsZW5hbWUudHJpbSgpLmlzRW1wdHkoKSkKICAgICAgICAgICAgPyAidmlkdHJ5X3ZpZGVvLm1wNCIKICAgICAgICAgICAgOiBmaWxlbmFtZS5yZXBsYWNlQWxsKCJbXmEtekEtWjAtOS5fLV0iLCAiXyIpOwogICAgICAgIGN1cnJlbnRNaW1lID0gKG1pbWVUeXBlID09IG51bGwgfHwgbWltZVR5cGUudHJpbSgpLmlzRW1wdHkoKSkgPyAidmlkZW8vbXA0IiA6IG1pbWVUeXBlOwoKICAgICAgICBpZiAoQnVpbGQuVkVSU0lPTi5TREtfSU5UID49IEJ1aWxkLlZFUlNJT05fQ09ERVMuUSkgewogICAgICAgICAgQ29udGVudFZhbHVlcyB2YWx1ZXMgPSBuZXcgQ29udGVudFZhbHVlcygpOwogICAgICAgICAgdmFsdWVzLnB1dChNZWRpYVN0b3JlLkRvd25sb2Fkcy5ESVNQTEFZX05BTUUsIHNhZmVOYW1lKTsKICAgICAgICAgIHZhbHVlcy5wdXQoTWVkaWFTdG9yZS5Eb3dubG9hZHMuTUlNRV9UWVBFLCBjdXJyZW50TWltZSk7CiAgICAgICAgICB2YWx1ZXMucHV0KAogICAgICAgICAgICAgIE1lZGlhU3RvcmUuRG93bmxvYWRzLlJFTEFUSVZFX1BBVEgsCiAgICAgICAgICAgICAgRW52aXJvbm1lbnQuRElSRUNUT1JZX0RPV05MT0FEUyArICIvVmlkVHJ5IgogICAgICAgICAgKTsKICAgICAgICAgIHZhbHVlcy5wdXQoTWVkaWFTdG9yZS5Eb3dubG9hZHMuSVNfUEVORElORywgMSk7CiAgICAgICAgICBtZWRpYVN0b3JlVXJpID0gZ2V0Q29udGVudFJlc29sdmVyKCkuaW5zZXJ0KAogICAgICAgICAgICAgIE1lZGlhU3RvcmUuRG93bmxvYWRzLkVYVEVSTkFMX0NPTlRFTlRfVVJJLAogICAgICAgICAgICAgIHZhbHVlcwogICAgICAgICAgKTsKICAgICAgICAgIGlmIChtZWRpYVN0b3JlVXJpID09IG51bGwpIHJldHVybiBmYWxzZTsKICAgICAgICAgIGN1cnJlbnRTdHJlYW0gPSBnZXRDb250ZW50UmVzb2x2ZXIoKS5vcGVuT3V0cHV0U3RyZWFtKG1lZGlhU3RvcmVVcmkpOwogICAgICAgICAgcmV0dXJuIGN1cnJlbnRTdHJlYW0gIT0gbnVsbDsKICAgICAgICB9IGVsc2UgewogICAgICAgICAgRmlsZSBkb3dubG9hZHNEaXIgPSBFbnZpcm9ubWVudC5nZXRFeHRlcm5hbFN0b3JhZ2VQdWJsaWNEaXJlY3RvcnkoCiAgICAgICAgICAgICAgRW52aXJvbm1lbnQuRElSRUNUT1JZX0RPV05MT0FEUwogICAgICAgICAgKTsKICAgICAgICAgIEZpbGUgdmlkVHJ5RGlyID0gbmV3IEZpbGUoZG93bmxvYWRzRGlyLCAiVmlkVHJ5Iik7CiAgICAgICAgICBpZiAoIXZpZFRyeURpci5leGlzdHMoKSkgdmlkVHJ5RGlyLm1rZGlycygpOwogICAgICAgICAgbGVnYWN5VGFyZ2V0RmlsZSA9IG5ldyBGaWxlKHZpZFRyeURpciwgc2FmZU5hbWUpOwogICAgICAgICAgY3VycmVudFN0cmVhbSA9IG5ldyBGaWxlT3V0cHV0U3RyZWFtKGxlZ2FjeVRhcmdldEZpbGUpOwogICAgICAgICAgcmV0dXJuIHRydWU7CiAgICAgICAgfQogICAgICB9IGNhdGNoIChFeGNlcHRpb24gZSkgewogICAgICAgIGNsb3NlUXVpZXRseSgpOwogICAgICAgIHJldHVybiBmYWxzZTsKICAgICAgfQogICAgfQoKICAgIEBKYXZhc2NyaXB0SW50ZXJmYWNlCiAgICBwdWJsaWMgc3luY2hyb25pemVkIGJvb2xlYW4gd3JpdGVDaHVuayhTdHJpbmcgYmFzZTY0Q2h1bmspIHsKICAgICAgaWYgKGN1cnJlbnRTdHJlYW0gPT0gbnVsbCB8fCBiYXNlNjRDaHVuayA9PSBudWxsKSByZXR1cm4gZmFsc2U7CiAgICAgIHRyeSB7CiAgICAgICAgYnl0ZVtdIGJ5dGVzID0gQmFzZTY0LmRlY29kZShiYXNlNjRDaHVuaywgQmFzZTY0LkRFRkFVTFQpOwogICAgICAgIGN1cnJlbnRTdHJlYW0ud3JpdGUoYnl0ZXMpOwogICAgICAgIHJldHVybiB0cnVlOwogICAgICB9IGNhdGNoIChFeGNlcHRpb24gZSkgewogICAgICAgIGNsb3NlUXVpZXRseSgpOwogICAgICAgIHJldHVybiBmYWxzZTsKICAgICAgfQogICAgfQoKICAgIEBKYXZhc2NyaXB0SW50ZXJmYWNlCiAgICBwdWJsaWMgc3luY2hyb25pemVkIGJvb2xlYW4gZmluaXNoU2F2ZSgpIHsKICAgICAgdHJ5IHsKICAgICAgICBpZiAoY3VycmVudFN0cmVhbSAhPSBudWxsKSB7CiAgICAgICAgICBjdXJyZW50U3RyZWFtLmZsdXNoKCk7CiAgICAgICAgICBjdXJyZW50U3RyZWFtLmNsb3NlKCk7CiAgICAgICAgICBjdXJyZW50U3RyZWFtID0gbnVsbDsKICAgICAgICB9CiAgICAgICAgaWYgKEJ1aWxkLlZFUlNJT04uU0RLX0lOVCA+PSBCdWlsZC5WRVJTSU9OX0NPREVTLlEgJiYgbWVkaWFTdG9yZVVyaSAhPSBudWxsKSB7CiAgICAgICAgICBDb250ZW50VmFsdWVzIGRvbmVWYWx1ZXMgPSBuZXcgQ29udGVudFZhbHVlcygpOwogICAgICAgICAgZG9uZVZhbHVlcy5wdXQoTWVkaWFTdG9yZS5Eb3dubG9hZHMuSVNfUEVORElORywgMCk7CiAgICAgICAgICBnZXRDb250ZW50UmVzb2x2ZXIoKS51cGRhdGUobWVkaWFTdG9yZVVyaSwgZG9uZVZhbHVlcywgbnVsbCwgbnVsbCk7CiAgICAgICAgICBtZWRpYVN0b3JlVXJpID0gbnVsbDsKICAgICAgICB9IGVsc2UgaWYgKGxlZ2FjeVRhcmdldEZpbGUgIT0gbnVsbCkgewogICAgICAgICAgTWVkaWFTY2FubmVyQ29ubmVjdGlvbi5zY2FuRmlsZSgKICAgICAgICAgICAgICBNYWluQWN0aXZpdHkudGhpcywKICAgICAgICAgICAgICBuZXcgU3RyaW5nW10geyBsZWdhY3lUYXJnZXRGaWxlLmdldEFic29sdXRlUGF0aCgpIH0sCiAgICAgICAgICAgICAgbmV3IFN0cmluZ1tdIHsgY3VycmVudE1pbWUgfSwKICAgICAgICAgICAgICBudWxsCiAgICAgICAgICApOwogICAgICAgICAgbGVnYWN5VGFyZ2V0RmlsZSA9IG51bGw7CiAgICAgICAgfQogICAgICAgIHJldHVybiB0cnVlOwogICAgICB9IGNhdGNoIChFeGNlcHRpb24gZSkgewogICAgICAgIGNsb3NlUXVpZXRseSgpOwogICAgICAgIHJldHVybiBmYWxzZTsKICAgICAgfQogICAgfQoKICAgIHByaXZhdGUgdm9pZCBjbG9zZVF1aWV0bHkoKSB7CiAgICAgIHRyeSB7CiAgICAgICAgaWYgKGN1cnJlbnRTdHJlYW0gIT0gbnVsbCkgY3VycmVudFN0cmVhbS5jbG9zZSgpOwogICAgICB9IGNhdGNoIChFeGNlcHRpb24gaWdub3JlZCkgewogICAgICB9CiAgICAgIGN1cnJlbnRTdHJlYW0gPSBudWxsOwogICAgICBtZWRpYVN0b3JlVXJpID0gbnVsbDsKICAgICAgbGVnYWN5VGFyZ2V0RmlsZSA9IG51bGw7CiAgICB9CiAgfQp9Cg==" | base64 -d > android/app/src/main/java/app/vidtry/downloader/MainActivity.java
+
+          node -e 'const fs = require("fs"); const p = "android/app/src/main/AndroidManifest.xml"; let xml = fs.readFileSync(p, "utf8"); if (!xml.includes("usesCleartextTraffic")) { xml = xml.replace("<application", "<application android:usesCleartextTraffic=\"true\" android:requestLegacyExternalStorage=\"true\""); } for (const perm of ["INTERNET", "ACCESS_NETWORK_STATE"]) { if (!xml.includes("android.permission." + perm)) { xml = xml.replace("<application", "<uses-permission android:name=\"android.permission." + perm + "\" />\n    <application"); } } if (!xml.includes("WRITE_EXTERNAL_STORAGE")) { xml = xml.replace("<application", "<uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\" android:maxSdkVersion=\"28\" />\n    <application"); } fs.writeFileSync(p, xml);'
+
+          COMPILE_SDK=$(grep -oE 'compileSdkVersion[[:space:]]*=?\s*[0-9]+' android/variables.gradle | grep -oE '[0-9]+' | head -n 1 || echo "35")
+          set +o pipefail
+          yes | "$VIDTRY_SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses > /dev/null 2>&1 || true
+          "$VIDTRY_SDKMANAGER" --sdk_root="$ANDROID_HOME" "platforms;android-${COMPILE_SDK}"
+
+          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           npx cap sync android
 
       - name: Compile Android APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
 
       - name: Prepare APK output
         run: cp android/app/build/outputs/apk/debug/app-debug.apk VidTry.apk
