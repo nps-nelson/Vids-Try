@@ -25,6 +25,9 @@ export function getApiBaseUrl(): string {
   if (envUrl && isNativeWebViewOrigin()) {
     return envUrl.replace(/\/+$/, '');
   }
+  if (isNativeWebViewOrigin()) {
+    return 'https://vid-try-server.onrender.com';
+  }
   if (
     envUrl &&
     typeof window !== 'undefined' &&

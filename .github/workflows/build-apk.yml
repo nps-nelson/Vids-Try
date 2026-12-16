@@ -8,7 +8,7 @@ on:
       server_url:
         description: "URL publique du serveur Vid Try (optionnel)"
         required: false
-        default: "https://ais-pre-gpasnto4wz3ri6w563nqwx-781851630725.europe-west1.run.app"
+        default: "https://vid-try-server.onrender.com"
 
 jobs:
   build-apk:
